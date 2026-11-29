@@ -37,13 +37,30 @@ class ChangeLensTests(unittest.TestCase):
 
     def test_untrusted_subjects_and_paths_cannot_inject_html_or_mermaid(self):
         review = self.review()
-        review["snapshot"]["changed_files"] = ['<script>alert(1)</script>', '```\nclick head "https://evil.invalid"']
-        review["snapshot"]["commit_summaries"] = [{"subject": '<img src=x onerror=alert(1)> ```'}]
+        malicious_path = '```\nclick head "https://evil.invalid"'
+        review["objective"] = {"text": '<img src=x onerror=alert(1)> ```'}
+        review["code_evidence"] = {
+            "available": True, "scope": "Local milestone", "base": "a" * 40,
+            "partial": False, "total": 2, "limitation": "Static imports only.",
+            "files": [
+                {"path": '<script>alert(1)</script>', "analysis": "Parsed Python definitions",
+                 "symbols": [{"name": "safe_name", "status": "changed"}]},
+                {"path": malicious_path, "analysis": "File outline", "symbols": []},
+            ],
+            "links": [{"from": '<script>alert(1)</script>', "to": malicious_path}],
+        }
         lens = build_change_lens(review)
+        # Exercise a real export: an empty/stale export cannot prove escaping.
+        self.assertTrue(lens["export_available"])
+        self.assertIn("safe", lens["markdown"])
+        self.assertIn("&lt;img", lens["markdown"])
+        self.assertIn("-->|imports|", lens["mermaid"])
         self.assertNotIn("<script>", lens["markdown"])
         self.assertNotIn("<img", lens["markdown"])
-        self.assertNotIn("evil.invalid", lens["mermaid"])
-        self.assertEqual(lens["markdown"].count("```"), 0)
+        self.assertNotIn('"https://', lens["mermaid"])
+        self.assertNotIn("\nclick ", lens["mermaid"])
+        self.assertNotIn("```", lens["mermaid"])
+        self.assertEqual(lens["markdown"].count("```"), 2)
 
     def test_partial_and_stale_states_are_visible_in_export(self):
         review = self.review()
