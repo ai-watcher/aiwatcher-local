@@ -100,15 +100,17 @@
 
   <nav class="product-nav" aria-label="AIWatcher Local sections">
     <button class="nav-tab active" data-view="today" onclick="showView('today')">Home</button>
+    <button class="nav-tab" data-view="receipts" onclick="showView('receipts')">Recent work</button>
+    <button class="nav-tab" data-view="setup" onclick="showView('setup')">Settings</button>
+    <details class="finish-tools"><summary>More tools</summary>
     <button class="nav-tab" data-view="prompt" onclick="showView('prompt')">Plan</button>
     <button class="nav-tab" data-view="watch" onclick="showView('watch')">Watch</button>
     <button class="nav-tab" data-view="control" onclick="showView('control')">Control</button>
-    <button class="nav-tab" data-view="receipts" onclick="showView('receipts')">Prove</button>
     <button class="nav-tab nav-sub" data-view="changes" onclick="showView('changes')">Changes ledger</button>
     <button class="nav-tab" data-view="insights" onclick="showView('insights')">Improve</button>
     <button class="nav-tab" data-view="projects" onclick="showView('projects')">Projects</button>
     <button class="nav-tab nav-sub" data-view="sessions" onclick="showView('sessions')">Sessions</button>
-    <button class="nav-tab" data-view="setup" onclick="showView('setup')">Settings</button>
+    </details>
   </nav>
 
   <!-- Shown once, on a machine where nothing is gated yet, and deliberately
@@ -124,6 +126,12 @@
   </section>
 
   <section id="view-today" class="view">
+    <section class="finish-home" aria-labelledby="finishHeading">
+      <div class="section-title"><div><span class="label">CHANGE LENS / YOUR WORKSPACE</span><h1 id="finishHeading">Your next review starts here.</h1><p>Open the code changes. Trace the links. Check what’s still unproven.</p></div><button class="btn-quiet" onclick="showView('receipts')">Review a checkout</button></div>
+      <div id="finishInbox" aria-live="polite"><p class="empty">Checking local review evidence...</p></div>
+      <details class="finish-recent" open><summary>Recent work</summary><div id="finishRecent"><p class="empty">No reviews loaded yet.</p></div></details>
+    </section>
+    <details class="finish-background"><summary>Activity and usage</summary>
     <!-- The ambient surface. Five slots, in a fixed order, filled by renderAmbient:
          hero number, meter, one sentence, one action, fact row. The running and
          quiet states use the same five so the layout never reflows when a session
@@ -159,6 +167,7 @@
       <div class="card metric-card metric-neutral" id="wasteTile" hidden></div>
       <div class="card metric-card metric-green" id="deliveryReviewTile" hidden></div>
     </section>
+    </details>
   </section>
 
   <section id="view-prompt" class="view" hidden>
@@ -402,15 +411,22 @@
       <button class="btn-quiet" onclick="closeOptimizeReview()">Cancel</button></div>
   </dialog>
 
+  <dialog id="changeLensExport" class="lens-export">
+    <h2>Review your PR brief</h2><p>This includes file paths and commit subjects. Nothing is posted automatically.</p>
+    <p class="sub">Mermaid renders in supported PR tools. The written brief works without it. This is a snapshot; refresh after further changes.</p>
+    <pre id="changeLensExportText" class="lens-source"></pre>
+    <div class="actions"><button class="btn-primary" onclick="copyChangeLensExport()">Copy Markdown</button><button class="btn-quiet" onclick="document.getElementById('changeLensExport').close()">Close</button></div>
+  </dialog>
   <section id="view-receipts" class="view" hidden>
     <section id="deliveryReviews" class="delivery-reviews" hidden>
       <div class="delivery-review-head">
-        <div><h2>Delivery review</h2><p>What the delivered Git range proves, what was verified, and what still needs confirmation.</p></div>
+        <div><h2>Change Lens</h2><p>Understand a delivery or local milestone. Inspect the evidence before sharing.</p></div>
         <span class="note-chip local">Local evidence</span>
       </div>
       <div id="deliveryReviewBody"><div class="empty">Loading delivery evidence...</div></div>
     </section>
 
+    <details class="finish-background"><summary>Activity, usage, and older receipts</summary>
     <!-- The claim, above the numbers that back it and the receipts that
          evidence those. This surface answers "was any of this worth it", and a
          reader arriving at two tables of decisions has to assemble the answer
@@ -492,6 +508,7 @@
         <tbody id="receiptRows"></tbody>
       </table></div>
     </div>
+    </details>
   </section>
 
   <dialog id="improveReview" class="improve-review" aria-labelledby="improveReviewTitle"></dialog>

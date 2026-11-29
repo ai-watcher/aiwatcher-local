@@ -112,6 +112,14 @@ that ownership instead of leaving duplicate background processes.
 
 ## First Look
 
+On unreleased source builds, **Change Lens** makes Home a review inbox.
+Open a current checkout review to inspect changed Python definitions, parsed
+import links, file outlines, and **Finish Check** verification gaps. Working
+edits are included in explicit local reviews. A portable PR brief includes
+Mermaid only when supported code links exist. Nothing is posted or
+executed automatically. See [Change Lens](docs/CHANGE_LENS.md) for coverage,
+privacy, and the difference between observed evidence and inferred behavior.
+
 The Home view shows active AI work, context pressure, update status, and the
 small Companion control. Plan helps narrow risky prompts before an agent spends
 context:

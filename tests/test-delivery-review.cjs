@@ -193,6 +193,7 @@ test('loading Prove does not resolve a pending checkpoint decision', async () =>
   });
   vm.runInContext("let deliveryReviewsLoading = false; let deliveryReviewTransient = null; let deliveryReviewsCache = []; let deliveryReviewPrivacy = ''; let deliveryReviewCoverage = '';", ctx);
   vm.runInContext(extract('renderDeliveryReviews'), ctx);
+  ctx.fetchDashboardJson = async url => (await ctx.fetch(url)).json();
   vm.runInContext(extract('loadDeliveryReviews'), ctx);
   await ctx.loadDeliveryReviews();
   assert.deepEqual(marked, []);
@@ -238,9 +239,31 @@ test('a late background response cannot drop a newly created transient review', 
   vm.runInContext('deliveryReviewTransient = transient', ctx);
   vm.runInContext(extract('renderDeliveryReviews'), ctx);
   ctx.renderDeliveryReviews = data => { rendered = data; };
+  ctx.fetchDashboardJson = async url => (await ctx.fetch(url)).json();
   vm.runInContext(extract('loadDeliveryReviews'), ctx);
   await ctx.loadDeliveryReviews();
   assert.equal(rendered.reviews.map(row => row.receipt_id).join(','), 'receipt-new,receipt-candidate');
+});
+
+test('refresh preserves an unchanged author objective but replaces gap evidence', async () => {
+  const prior = review('candidate');
+  const fresh = {...prior, objective: {text:null}, finish_check:{status:'recorded'}, change_lens:{title:'Fresh'}};
+  let rendered;
+  const ctx = vm.createContext({
+    URLSearchParams, location:{search:''}, prior,
+    fetch:async()=>({ok:true,json:async()=>({reviews:[fresh]})}),
+    renderDeliveryReviews:data=>{rendered=data;}, renderDeliveryReviewTile(){},
+    document:{getElementById:()=>null},
+  });
+  vm.runInContext('let deliveryReviewsLoading=false; let deliveryReviewTransient=prior;',ctx);
+  ctx.fetchDashboardJson = async url => (await ctx.fetch(url)).json();
+  vm.runInContext(extract('loadDeliveryReviews'),ctx);
+  await ctx.loadDeliveryReviews();
+  assert.equal(rendered.reviews[0].objective.text,prior.objective.text);
+  assert.equal(rendered.reviews[0].finish_check.status,'recorded');
+  fresh.current_state_matches=false;
+  await ctx.loadDeliveryReviews();
+  assert.equal(rendered.reviews[0].objective.text,null);
 });
 
 test('the real page and responsive stylesheet include the complete delivery surface', () => {
@@ -276,6 +299,7 @@ test('intent-to-evidence review fits desktop and mobile without clipping', async
       const page = await browser.newPage({ viewport: { width, height: 1000 } });
       await page.setContent(`<main style="padding:16px">${card}</main>`);
       await page.addStyleTag({ content: css });
+      await page.locator('.finish-evidence > summary').click();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       assert.equal(await page.getByRole('heading', { name: 'Intent to delivery evidence' }).isVisible(), true);
       assert.equal(await page.getByText(/does not prove requirement completion/).isVisible(), true);

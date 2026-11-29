@@ -451,6 +451,10 @@ class WaitingSessionCompanionTests(unittest.TestCase):
             patch.object(ui, "_cached_session_rows", return_value=list(sessions)),
             patch.object(ui, "session_waiting_signals", return_value=signals or {}),
             patch.object(ui, "recent_work_receipts", return_value=list(delivery_receipts)),
+            patch.object(ui, "hydrate_persisted_receipt", side_effect=lambda row, event: {
+                **row, "snapshot": {**row.get("snapshot", {}), "evidence_available": True},
+            }),
+            patch.object(ui, "work_receipt_matches_current_checkout", return_value=True),
             # Pinned rather than classified: the real helper reads the live
             # process table, and whether a test machine happens to have a
             # matching window must not decide what these tests assert.
@@ -484,8 +488,8 @@ class WaitingSessionCompanionTests(unittest.TestCase):
     def test_confirmed_delivery_review_owns_an_advisory_companion_state(self):
         state = self._state(self._summary(), delivery_receipts=[self._delivery_receipt()])
         self.assertEqual(state["state"], "delivery_review_ready")
-        self.assertEqual(state["label"], "Checkpoint ready")
-        self.assertIn("2 commits", state["subtitle"])
+        self.assertEqual(state["label"], "Change Lens")
+        self.assertEqual(state["subtitle"], "Passing check recorded")
         self.assertEqual(state["primary_label"], "Review checkpoint")
         self.assertEqual(state["primary_action"], "open_delivery_card")
         self.assertEqual(state["checkpoint_preview"]["changed_file_count"], 4)

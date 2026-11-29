@@ -28,6 +28,7 @@ jobs:
           node --test tests/test-product-honesty.cjs
           node --test tests/test-actionable-review.cjs
           node --test tests/test-delivery-review.cjs
+          node --test tests/test-change-lens.cjs
           node --test tests/test-mobile-layout.cjs
       - name: Validate VS Code adapter
         run: node --check vscode-extension/extension.js

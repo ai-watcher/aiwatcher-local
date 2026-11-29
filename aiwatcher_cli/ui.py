@@ -4807,14 +4807,54 @@ def _delivery_review_evidence_hash(
     return work_receipt_evidence_hash(payload, objective_source_hash=objective_source_hash)
 
 
+def _refresh_delivery_verifications(payload, event_record):
+    """Refresh check evidence before hashing the facts shown for approval."""
+    from .delivery_review import _exact_verifications
+    from .git_identity import resolve_git_identity
+    from .outcome_evidence import verification_git_fingerprint
+
+    review = payload
+    snapshot = payload.get("snapshot") or {}
+    checkout = str((event_record or {}).get("checkout_path") or "")
+    try:
+        identity = resolve_git_identity(checkout) if checkout else None
+        if identity and identity.checkout_id == snapshot.get("checkout_id"):
+            review["finish_state"] = verification_git_fingerprint(identity.checkout_path)
+            review["verifications"] = [row.to_json() for row in _exact_verifications(
+                identity, str(snapshot.get("head_sha") or ""),
+            )]
+    except (OSError, ValueError):
+        review["snapshot"] = {**snapshot, "evidence_available": False}
+
+
+def _attach_finish_check(payload, event_record, *, include_code=False):
+    from .finish_check import build_finish_check
+    result = build_finish_check(payload)
+    result["project_path"] = str((event_record or {}).get("checkout_path") or "")
+    result["dismissed"] = companion_skip_active(result["key"])
+    payload["finish_check"] = result
+    if include_code and payload.get("current_state_matches") is True and result["project_path"]:
+        from .change_code import build_code_evidence
+        payload["code_evidence"] = build_code_evidence(result["project_path"], payload)
+    from .change_lens import build_change_lens
+    payload["change_lens"] = build_change_lens(payload)
+
+
 def _finalize_delivery_review(
     payload: dict[str, object],
     event_record: dict[str, object] | None,
     *,
     infer_objective: bool = True,
     include_session_understanding: bool = True,
+    include_code: bool = True,
 ) -> dict[str, object]:
     """Attach transient objective, approval, and current-state facts to a review."""
+    _refresh_delivery_verifications(payload, event_record)
+    if (payload.get("snapshot") or {}).get("evidence_available") is False:
+        # Historical counts cannot support a live review. Do not scan old
+        # session logs to infer a goal for an unavailable Git range.
+        infer_objective = False
+        include_session_understanding = False
     objective = payload.get("objective") if isinstance(payload.get("objective"), dict) else {}
     approval = payload.get("approval") if isinstance(payload.get("approval"), dict) else {}
     contributions = payload.get("contributions") if isinstance(payload.get("contributions"), list) else []
@@ -4931,6 +4971,7 @@ def _finalize_delivery_review(
     )
     payload["ready"] = bool(
         event.get("status") == "confirmed"
+        and snapshot.get("evidence_available") is not False
         and not payload.get("viewed_at")
         and not payload.get("superseded_by")
     )
@@ -4964,10 +5005,11 @@ def _finalize_delivery_review(
             attention.append(message)
         payload["attention"] = attention
     payload["summary_text"] = format_work_receipt(payload)
+    _attach_finish_check(payload, event_record, include_code=include_code)
     return payload
 
 
-def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None) -> dict[str, object]:
+def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None, compact: bool = False) -> dict[str, object]:
     """Return recent Local receipts with transient Git paths rehydrated."""
     selected_receipt_id = str(receipt_id or "").strip()[:160]
     events = {
@@ -4987,6 +5029,7 @@ def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None) ->
         (
             str((row.get("event") or {}).get("checkout_id") or ""),
             str((row.get("event") or {}).get("head_sha") or ""),
+            str((row.get("snapshot") or {}).get("dirty_fingerprint") or ""),
         )
         for row in stored_reviews
         if isinstance(row, dict)
@@ -4996,7 +5039,8 @@ def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None) ->
     reviews: list[dict[str, object]] = []
     for stored in stored_reviews:
         event = stored.get("event") if isinstance(stored.get("event"), dict) else {}
-        event_state = (str(event.get("checkout_id") or ""), str(event.get("head_sha") or ""))
+        event_state = (str(event.get("checkout_id") or ""), str(event.get("head_sha") or ""),
+                       str((stored.get("snapshot") or {}).get("dirty_fingerprint") or ""))
         if event.get("status") == "candidate" and event_state in confirmed_states:
             continue
         event_record = events.get(str(event.get("event_id") or ""))
@@ -5004,8 +5048,9 @@ def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None) ->
         reviews.append(_finalize_delivery_review(
             payload,
             event_record,
-            infer_objective=True,
-            include_session_understanding=not selected_receipt_id,
+            infer_objective=not compact,
+            include_session_understanding=not selected_receipt_id and not compact,
+            include_code=bool(selected_receipt_id),
         ))
     ready = [row for row in reviews if row.get("ready")]
     return {
@@ -5024,16 +5069,35 @@ def build_delivery_reviews(*, limit: int = 20, receipt_id: str | None = None) ->
 
 
 def _latest_ready_delivery_receipt() -> dict[str, object] | None:
-    """Return unread confirmed delivery evidence without touching the checkout."""
+    """Offer an unread delivery checkpoint even when its checks passed."""
+    events = {str(row.get("event_id")): row for row in recent_delivery_events(limit=500)}
+    seen_checkouts = set()
+    inspected = 0
     for receipt in recent_work_receipts(limit=20):
         if not isinstance(receipt, dict):
             continue
         event = receipt.get("event") if isinstance(receipt.get("event"), dict) else {}
+        checkout_key = str(event.get("checkout_id") or receipt.get("receipt_id"))
+        if checkout_key in seen_checkouts:
+            continue
+        seen_checkouts.add(checkout_key)
         if (
             event.get("status") == "confirmed"
             and not receipt.get("viewed_at")
             and not receipt.get("superseded_by")
+            and not receipt.get("review_decision")
         ):
+            inspected += 1
+            if inspected > 3:
+                break
+            event_record = events.get(str(event.get("event_id") or ""))
+            receipt = hydrate_persisted_receipt(receipt, event_record)
+            _refresh_delivery_verifications(receipt, event_record)
+            receipt["current_state_matches"] = work_receipt_matches_current_checkout(receipt, event_record)
+            _attach_finish_check(receipt, event_record)
+            gap = receipt["finish_check"]
+            if gap["dismissed"] or gap["status"] == "unavailable":
+                continue
             return receipt
     return None
 
@@ -5063,7 +5127,7 @@ def build_explicit_delivery_review(payload: dict[str, object]) -> dict[str, obje
         and (row.get("event") or {}).get("head_sha") == receipt.snapshot.head_sha
         and not row.get("superseded_by")
     ), None)
-    if confirmed is not None:
+    if confirmed is not None and receipt.snapshot.clean:
         events = {
             str(row.get("event_id")): row
             for row in recent_delivery_events(checkout_id=receipt.snapshot.checkout_id, limit=100)
@@ -5196,6 +5260,7 @@ def _decide_companion_delivery_review(payload: dict[str, object]) -> dict[str, o
             provenance="user_confirmed", confidence="high", text=objective_text,
             confirmed_at=datetime.now(timezone.utc).isoformat(),
         )
+        presented_verifications = list(review.get("verifications") or [])
         review["objective"] = objective.to_json()
         approved_review = _finalize_delivery_review(
             review,
@@ -5203,6 +5268,8 @@ def _decide_companion_delivery_review(payload: dict[str, object]) -> dict[str, o
             infer_objective=False,
             include_session_understanding=False,
         )
+        if approved_review.get("verifications") != presented_verifications or not approved_review.get("current_state_matches"):
+            return {"error": "delivery evidence changed while confirming; refresh the checkpoint", "http_status": 409}
         decision_hash = str(approved_review.get("evidence_hash") or "")
         try:
             approved = approve_work_receipt(
@@ -10871,12 +10938,9 @@ def _build_companion_state() -> dict[str, object]:
         return {
             **base,
             "state": "delivery_review_ready",
-            "label": "Checkpoint ready",
-            "title": "Checkpoint ready",
-            "subtitle": (
-                f"{commit_count} commit{'s' if commit_count != 1 else ''} · "
-                f"{len(exact_checks)} check{'s' if len(exact_checks) != 1 else ''} · {destination} confirmed"
-            ),
+            "label": "Change Lens",
+            "title": "Understand this change",
+            "subtitle": str((delivery_receipt.get("finish_check") or {}).get("title") or "Review recorded checks before finishing"),
             "primary_label": "Review checkpoint",
             "primary_action": "open_delivery_card",
             "primary_url": review_url,
@@ -11792,7 +11856,8 @@ class UIHandler(BaseHTTPRequestHandler):
             receipt_id = str(params.get("receipt_id", [""])[0]).strip()[:160] or None
             self._send(
                 200,
-                json.dumps(build_delivery_reviews(limit=limit, receipt_id=receipt_id)),
+                json.dumps(build_delivery_reviews(limit=limit, receipt_id=receipt_id,
+                                                 compact=params.get("compact", ["0"])[0] == "1")),
                 "application/json; charset=utf-8",
             )
             return
@@ -12484,6 +12549,16 @@ class UIHandler(BaseHTTPRequestHandler):
                 )
                 return
             try:
+                if state == "finish_check":
+                    receipt_id = str(payload.get("receipt_id") or "")
+                    reviews = build_delivery_reviews(receipt_id=receipt_id).get("reviews") or []
+                    finish = (reviews[0].get("finish_check") or {}) if reviews else {}
+                    if not receipt_id or not finish or finish.get("key") != payload.get("key"):
+                        self._send(409, json.dumps({"error": "Evidence changed; refresh before dismissing."}), "application/json; charset=utf-8")
+                        return
+                    record_companion_skip(key=finish["key"], reason="Finish Check dismissed", minutes=24 * 60)
+                    self._send(200, json.dumps({"ok": True}), "application/json; charset=utf-8")
+                    return
                 if state == "proof_pending":
                     updated = mark_recent_handoff_receipts_viewed()
                     record_companion_skip(key="proof_pending", reason="User skipped the proof-pending Companion reminder.")

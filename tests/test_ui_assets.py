@@ -536,34 +536,13 @@ class NavigationTest(unittest.TestCase):
         self.assertNotRegex(
             self.html, r'class="nav-tab nav-sub" data-view="projects"')
 
-    def test_the_loop_stages_are_contiguous_in_the_nav(self):
-        """The five stages the README defines are the product's spine and its
-        vocabulary, so the nav must not interleave anything else with them.
-
-        Projects and the Changes ledger used to sit between Watch and Prove,
-        breaking the sequence a reader is meant to internalise. Control had no
-        entry at all, so the stage where the product actually acts was
-        reachable only from buttons inside other pages.
-        """
+    def test_change_review_leads_navigation_without_removing_existing_tools(self):
+        """The review inbox leads; existing tools remain reachable in More tools."""
         order = [m for m in re.findall(r'data-view="([\w-]+)"', self.nav_html)]
-        stages = ["prompt", "watch", "control", "receipts", "insights"]
-        positions = [order.index(s) for s in stages]
-
-        self.assertEqual(
-            positions, sorted(positions),
-            "the loop stages are out of order in the nav: %s" % order)
-
-        # Sub-views hang off their parent stage and do not break the run; any
-        # other top-level entry between two stages does.
-        subs = set(re.findall(
-            r'class="nav-tab nav-sub" data-view="([\w-]+)"', self.nav_html))
-        between = [
-            v for v in order[positions[0]:positions[-1] + 1]
-            if v not in stages and v not in subs
-        ]
-        self.assertEqual(
-            between, [],
-            "these sit inside the loop sequence without being stages: %s" % between)
+        self.assertEqual(order[:3], ["today", "receipts", "setup"])
+        self.assertIn('<summary>More tools</summary>', self.nav_html)
+        for view in ["prompt", "watch", "control", "changes", "insights", "projects", "sessions"]:
+            self.assertEqual(order.count(view), 1)
 
 
 class TrimmedHomeTest(unittest.TestCase):

@@ -88,7 +88,7 @@ def _base_candidates(repo: str, branch: str | None, upstream: str | None) -> lis
     if remote_head:
         candidates.append(remote_head)
     candidates.extend((f"{remote}/main", f"{remote}/master", "main", "master"))
-    return [value for value in dict.fromkeys(candidates) if value != branch and value != upstream]
+    return [value for value in dict.fromkeys(candidates) if value != branch]
 
 
 def _delivery_base(
@@ -97,6 +97,7 @@ def _delivery_base(
     branch: str | None,
     upstream: str | None,
     requested: str | None,
+    *, local_candidate: bool = False,
 ) -> tuple[str | None, str]:
     requested_sha = _commit(repo, requested)
     if requested_sha and requested_sha != head and _ancestor(repo, requested_sha, head):
@@ -106,7 +107,7 @@ def _delivery_base(
         if not candidate_sha:
             continue
         merge_base = _git_text(repo, ["merge-base", candidate_sha, head])
-        if merge_base and merge_base != head:
+        if merge_base and (merge_base != head or local_candidate):
             return merge_base, f"merge-base with {candidate}"
     parent = _commit(repo, f"{head}^")
     if parent:
@@ -115,6 +116,8 @@ def _delivery_base(
 
 
 def _commit_range(repo: str, base: str | None, head: str) -> tuple[tuple[str, ...], int, bool]:
+    if base == head:
+        return (), 0, True
     range_spec = f"{base}..{head}" if base else head
     text = _git_text(repo, ["rev-list", f"--max-count={MAX_DELIVERY_COMMITS}", range_spec])
     if not text:
@@ -295,9 +298,10 @@ def build_work_receipt(
     branch = _git_text(repo, ["branch", "--show-current"])
     upstream = _upstream(repo)
     upstream_sha = _commit(repo, upstream)
-    base, base_basis = _delivery_base(repo, head, branch, upstream, event_base_sha)
+    base, base_basis = _delivery_base(repo, head, branch, upstream, event_base_sha,
+                                     local_candidate=event_kind == "explicit_review")
     commits, commit_total, commits_complete = _commit_range(repo, base, head)
-    if not commits:
+    if not commits and base != head:
         raise DeliveryReviewUnavailable("no commits were found in the delivery range")
     files, file_total, files_complete, added, removed = _range_files(repo, base, head)
     status = _run_git(repo, ["status", "--porcelain=v1", "-z"])
@@ -305,7 +309,7 @@ def build_work_receipt(
     dirty_fingerprint = verification_git_fingerprint(repo).get("dirty_fingerprint")
     observed_at = event_observed_at or datetime.now(timezone.utc).isoformat()
     source_seed = event_source_id or (
-        f"explicit_review\0{identity.checkout_id}\0{head}"
+        f"explicit_review\0{identity.checkout_id}\0{base}\0{head}\0{dirty_fingerprint or ''}"
         if event_kind == "explicit_review"
         else f"{event_kind}\0{identity.checkout_id}\0{head}\0{observed_at}"
     )
