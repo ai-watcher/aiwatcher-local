@@ -5292,6 +5292,160 @@ function renderWorkUnderstanding(review, delivery = false) {
   </section>`;
 }
 
+function changeLensCard(review) {
+  const lens = review.change_lens;
+  if (!lens) return '';
+  if (lens.available === false) return '<section class="change-lens"><span class="label">STORED CHECKPOINT</span><h2>Original checkout unavailable</h2><p>' + esc(lens.reason) + '</p><p class="sub">This is history, not a review of your current work.</p></section>';
+  if (lens.export_available === false || !lens.files) return '<section class="change-lens lens-refresh"><span class="label">REVIEW NEEDS REFRESH</span><h2>Start with the code you have now</h2><p>Refresh to include branch changes and working edits.</p><button class="btn-primary" onclick="refreshFinishCheckout(' + jsArg(review.receipt_id || '') + ')">Review current checkout</button></section>';
+  const files = lens.files || [], links = lens.links || [], gap = review.finish_check || {};
+  const groups = new Map();
+  links.forEach(link => { if (!groups.has(link.from)) groups.set(link.from, []); groups.get(link.from).push(link.to); });
+  const fileButton = path => {
+    const index = files.findIndex(file => file.path === path);
+    return index < 0 ? '<code>' + esc(path) + '</code>' : '<button class="lens-module" onclick="openLensFile(this,' + index + ')"><strong>' + esc(path.split('/').pop()) + '</strong><span>' + esc(path) + '</span></button>';
+  };
+  const map = [...groups].map(([from, targets]) => '<div class="lens-flow">' + fileButton(from) + '<span class="lens-flow-label">imports →</span><div class="lens-targets">' + targets.map(fileButton).join('') + '</div></div>').join('');
+  const definitions = files.reduce((sum, file) => sum + (file.symbols || []).length, 0);
+  const checkpoints = (gap.checks || []).map(check => '<li><strong>' + esc(check.runner) + '</strong><span>' + esc(check.status) + ' · ' + esc(check.scope) + '</span></li>').join('');
+  return '<section class="change-lens lens-studio" data-lens-receipt="' + esc(review.receipt_id || '') + '">' +
+    '<header class="lens-heading"><div><span class="label">CHANGE LENS / ' + esc(lens.status) + '</span><h2>' + esc(lens.title) + '</h2><p class="lens-branch">' + esc((review.snapshot || {}).branch || 'Current checkout') + '</p></div><button class="btn-primary" onclick="prepareChangeLensExport(' + jsArg(review.receipt_id || '') + ')">Prepare PR brief</button></header>' +
+    '<div class="lens-facts"><span><strong>' + esc(lens.file_count) + '</strong> changed files</span><span><strong>' + definitions + '</strong> shown definitions</span><span><strong>' + links.length + '</strong> import links</span><span class="lens-evidence-state">' + esc(gap.title || 'Check evidence') + '</span></div>' +
+    '<nav class="lens-switcher" aria-label="Change review sections">' + ['Overview','Files','Checks'].map((name,index) => '<button type="button" aria-pressed="' + (index === 0) + '" data-lens-view="' + name.toLowerCase() + '" onclick="switchLensView(this,\'' + name.toLowerCase() + '\')">' + name + '</button>').join('') + '</nav>' +
+    '<div data-lens-panel="overview"><div class="lens-overview-grid"><div><h3>Follow the change</h3><p class="sub">Select a module to inspect its changed definitions.</p>' +
+    (map || '<div class="lens-no-map"><strong>No supported code links yet</strong><p>Open Files to inspect the available outline. A diagram is shown only when code supports it.</p></div>') +
+    '<p class="sub">Python imports, not runtime order or proof of behavior.</p></div><aside class="lens-review-rail"><span class="label">YOUR REVIEW PATH</span>' +
+    (lens.focus || []).map((item,index) => '<article><span class="lens-step">' + (index + 1) + '</span><h4>' + esc(item.title) + '</h4><p>' + esc(item.detail) + '</p></article>').join('') +
+    '<button class="btn-quiet" onclick="switchLensView(this,\'checks\')">Inspect checks</button></aside></div></div>' +
+    '<div data-lens-panel="files" hidden><div class="lens-files-toolbar"><div><h3>Inspect the changed files</h3><p class="sub">Definitions are parsed from Python. Other files have an outline.</p></div><label>Find a file<input type="search" placeholder="Path or definition…" oninput="filterLensFiles(this)"></label></div>' +
+    files.map((file,index) => '<details class="lens-file" data-file-index="' + index + '"><summary><span class="pill">' + esc(file.status) + '</span> <code>' + esc(file.path) + '</code><span class="lens-file-count">' + (file.symbols || []).length + ' definitions</span></summary><div>' +
+      ((file.symbols || []).map(symbol => '<div class="lens-symbol"><code>' + esc(symbol.name) + '</code><span>' + esc(symbol.status) + '</span></div>').join('') || '<p class="sub">' + esc(file.analysis) + '. Inspect the diff in your editor.</p>') +
+      (file.symbols_omitted ? '<p class="sub">' + esc(file.symbols_omitted) + ' additional definitions omitted.</p>' : '') + '</div></details>').join('') +
+    '<p class="lens-no-results" hidden>No files match your search.</p>' + (!files.length ? '<p>No changed files in this scope.</p>' : '') + '</div>' +
+    '<div data-lens-panel="checks" hidden><h3>' + esc(gap.title || 'Verification evidence') + '</h3><p>' + esc(gap.detail || 'No matching check evidence available.') + '</p><ul class="lens-check-list">' + (checkpoints || '<li>No checks recorded for this review.</li>') + '</ul><p class="sub">A passing check is not proof that the task is complete.</p>' +
+    (gap.needs_attention ? '<button class="btn-primary" onclick="copyFinishRequest(' + jsArg(review.receipt_id || '') + ')">Copy check request</button>' : '') + '</div>' +
+    '<footer class="lens-footnote"><details><summary>Scope and evidence limits' + (lens.partial ? ' · Partial evidence' : '') + '</summary><p>' + esc(lens.limitation) + '</p><p>' + esc(lens.checkpoint_label || 'Checkpoint not confirmed') + '</p>' +
+    (lens.mermaid ? '<details><summary>Portable Mermaid source</summary><pre class="lens-source">' + esc(lens.mermaid) + '</pre></details>' : '') + '</details></footer></section>';
+}
+
+function switchLensView(element, name) {
+  const root = element.closest('.lens-studio');
+  if (!root || !['overview','files','checks'].includes(name)) return;
+  root.querySelectorAll('[data-lens-panel]').forEach(panel => { panel.hidden = panel.dataset.lensPanel !== name; });
+  root.querySelectorAll('[data-lens-view]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.lensView === name)));
+}
+
+function openLensFile(element, index) {
+  const root = element.closest('.lens-studio');
+  switchLensView(element, 'files');
+  const search = root.querySelector('input[type="search"]');
+  search.value = '';
+  filterLensFiles(search);
+  const file = root.querySelector('[data-file-index="' + index + '"]');
+  if (file) { file.open = true; file.querySelector('summary').focus(); file.scrollIntoView({block:'nearest'}); }
+}
+
+function filterLensFiles(input) {
+  const root = input.closest('.lens-studio'), query = input.value.trim().toLowerCase();
+  let shown = 0;
+  root.querySelectorAll('.lens-file').forEach(file => { file.hidden = !file.textContent.toLowerCase().includes(query); if (!file.hidden) shown++; });
+  root.querySelector('.lens-no-results').hidden = shown > 0 || !query;
+}
+
+let changeLensExportText = '';
+async function prepareChangeLensExport(receiptId) {
+  changeLensExportText = '';
+  try {
+    const response = await fetch(`/api/delivery-reviews?receipt_id=${encodeURIComponent(receiptId)}`);
+    if (!response.ok) throw new Error('refresh failed');
+    const data = await response.json();
+    const review = (data.reviews || []).find(row => row.receipt_id === receiptId);
+    if (!review || !review.change_lens || review.change_lens.export_available === false) throw new Error('review unavailable');
+    changeLensExportText = review.change_lens.markdown;
+    document.getElementById('changeLensExportText').textContent = changeLensExportText;
+    document.getElementById('changeLensExport').showModal();
+  } catch (error) { showToast('Could not refresh this change. No brief was prepared.', 'error'); }
+}
+
+function copyChangeLensExport() {
+  if (changeLensExportText) return copyText(changeLensExportText, 'Markdown copied. Review it before posting to your PR tool.');
+}
+
+function finishCheckCard(review, compact = false) {
+  const gap = review.finish_check;
+  if (!gap) return '';
+  if (gap.status === 'unavailable') return `<section class="finish-card"><h3>Original checkout unavailable</h3><p>The saved review cannot be checked against its original files.</p><p class="sub">Recorded checkout: ${esc(gap.project_path || 'Unknown')}</p><button class="btn-quiet" onclick="loadDeliveryReviews()">Retry evidence</button></section>`;
+  const id = review.receipt_id || '';
+  if (compact && gap.status === 'changed') return `<section class="finish-card finish-work-row"><div><span class="label">WORKING COPY · NEEDS REFRESH</span><h3>${esc((review.snapshot || {}).branch || 'Current work')}</h3><p>New edits are ready to inspect. Build a fresh view of this checkout.</p></div><div class="actions"><button class="btn-primary" onclick="refreshFinishCheckout(${jsArg(id)})">Review current checkout</button><button class="btn-quiet" onclick="openDeliveryReview(${jsArg(id)})">View saved review</button></div></section>`;
+  if (compact) return `<section class="finish-card finish-work-row"><div><span class="label">${esc(gap.title)}</span><h3>${esc((review.snapshot || {}).branch || 'Current work')}</h3><p>${esc(gap.detail)}</p></div><div class="actions"><button class="btn-primary" onclick="openDeliveryReview(${jsArg(id)})">Understand this change</button>${gap.needs_attention && !gap.dismissed ? `<button class="btn-quiet" onclick="dismissFinishCheck(${jsArg(id)})">Dismiss for 24 hours</button>` : ''}</div></section>`;
+  const checks = (gap.checks || []).map(row => `<li>${esc(row.runner || 'Check')}: ${esc(row.status)} <span class="sub">(${esc(row.scope || 'unknown scope')})</span></li>`).join('');
+  return `<section class="finish-card ${gap.needs_attention ? 'finish-attention' : 'finish-recorded'}">
+    <div class="label">${esc((review.snapshot || {}).branch || 'Checkout')} · ${compact ? 'Change Lens' : 'Finish Check'}</div>
+    <h3>${esc(gap.title)}</h3><p>${esc(gap.detail)}</p>
+    ${compact ? '' : `<p class="sub">${esc(gap.path_note)}</p>${checks ? `<ul>${checks}</ul>` : ''}`}
+    <div class="actions">${compact
+      ? `<button class="btn-primary" onclick="openDeliveryReview(${jsArg(id)})">Understand this change</button>`
+      : `${gap.needs_attention ? `<button class="btn-primary" onclick="copyFinishRequest(${jsArg(id)})">Copy check request</button>` : ''}<button class="btn-quiet" onclick="loadDeliveryReviews()">Refresh evidence</button>${gap.status === 'changed' && gap.project_path ? `<button class="btn-quiet" onclick="refreshFinishCheckout(${jsArg(id)})">Review current checkout</button>` : ''}`}
+      ${gap.needs_attention && !gap.dismissed ? `<button class="btn-quiet" onclick="dismissFinishCheck(${jsArg(id)})">Dismiss for 24 hours</button>` : ''}
+    </div>${gap.dismissed ? '<p class="sub">Dismissed for this evidence. New evidence can surface again.</p>' : ''}
+  </section>`;
+}
+
+function renderFinishInbox(reviews) {
+  const inbox = document.getElementById('finishInbox');
+  const recent = document.getElementById('finishRecent');
+  if (!inbox || !recent) return;
+  const seen = new Set();
+  const latest = reviews.filter(row => {
+    const key = (row.snapshot || {}).checkout_id || row.receipt_id;
+    if (row.superseded_by || seen.has(key)) return false;
+    seen.add(key); return true;
+  });
+  const attention = latest.filter(row => row.finish_check && row.finish_check.status !== 'unavailable' && row.finish_check.needs_attention && !row.finish_check.dismissed);
+  inbox.innerHTML = attention.length ? attention.map(row => finishCheckCard(row, true)).join('')
+    : `<div class="finish-empty"><h3>${reviews.length ? 'No open Finish Checks' : 'Start with one checkout'}</h3><p>${reviews.length ? 'This only reflects recorded evidence. It does not prove your work is complete.' : 'Review a checkout to see which checks match its code state.'}</p><button class="btn-quiet" onclick="showView('receipts')">Review a checkout</button></div>`;
+  recent.innerHTML = latest.length ? latest.map(row => `<div class="finish-recent-row"><span>${esc((row.snapshot || {}).branch || 'Checkout')} · ${esc((row.finish_check || {}).title || 'Evidence unavailable')}</span><button class="btn-quiet" onclick="openDeliveryReview(${jsArg(row.receipt_id || '')})">View evidence</button></div>`).join('') : '<p class="empty">No local review has been requested or delivery observed yet.</p>';
+}
+
+async function copyFinishRequest(receiptId) {
+  try {
+    const response = await fetch(`/api/delivery-reviews?receipt_id=${encodeURIComponent(receiptId)}`);
+    if (!response.ok) throw new Error('refresh failed');
+    const data = await response.json();
+    const review = (data.reviews || []).find(row => row.receipt_id === receiptId);
+    if (!review || !review.finish_check) throw new Error('review unavailable');
+    if (review.finish_check.status === 'unavailable') throw new Error('review unavailable');
+    if (!review.finish_check.needs_attention) {
+      await loadDeliveryReviews();
+      showToast('A passing check is now recorded. Review its scope.'); return;
+    }
+    copyText(review.finish_check.request, 'Check request copied. Paste it into your coding tool.');
+  } catch (error) { showToast('Could not refresh evidence. Nothing was copied.', 'error'); }
+}
+
+async function dismissFinishCheck(receiptId) {
+  const review = deliveryReviewsCache.find(row => row.receipt_id === receiptId);
+  if (!review || !review.finish_check) return;
+  try {
+    const response = await fetch('/api/companion-skip', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({state: 'finish_check', receipt_id: receiptId, key: review.finish_check.key})});
+    if (!response.ok) throw new Error('dismiss failed');
+    await loadDeliveryReviews();
+  } catch (error) { showToast('Evidence changed or dismissal failed. Refresh and try again.', 'error'); }
+}
+
+async function refreshFinishCheckout(receiptId) {
+  const review = deliveryReviewsCache.find(row => row.receipt_id === receiptId);
+  const project = review && review.finish_check && review.finish_check.project_path;
+  if (!project) return;
+  try {
+    const response = await fetch('/api/delivery-review', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({project_path: project})});
+    const next = await response.json();
+    if (!response.ok || next.error) throw new Error('review failed');
+    deliveryReviewTransient = null;
+    await loadDeliveryReviews();
+    openDeliveryReview(next.receipt_id);
+  } catch (error) { showToast('Could not review the current checkout.', 'error'); }
+}
+
 function deliveryReviewCard(review) {
   const event = review.event || {};
   const snapshot = review.snapshot || {};
@@ -5332,6 +5486,9 @@ function deliveryReviewCard(review) {
     : `<p>${snapshot.evidence_available === false ? 'The local Git range is no longer available.' : 'No changed paths were observed.'}</p>`;
   const attention = review.attention || [];
   return `<article class="delivery-review-item" data-delivery-receipt="${esc(review.receipt_id || '')}" tabindex="-1">
+    ${typeof changeLensCard === 'function' ? changeLensCard(review) : ''}
+    ${typeof finishCheckCard === 'function' ? finishCheckCard(review) : ''}
+    <details class="finish-evidence"><summary>View delivery evidence and PR summary</summary>
     <div class="delivery-review-title">
       <div><h3>${esc(branch)}</h3><p>${esc(deliveryDestination(review))} · ${esc(String(snapshot.head_sha || '').slice(0, 12))}</p></div>
       <span class="session-state ${statusClass}">${esc(deliveryStatusLabel(review))}</span>
@@ -5355,6 +5512,7 @@ function deliveryReviewCard(review) {
       ${event.pull_request_url ? `<a class="btn-quiet" href="${esc(event.pull_request_url)}" target="_blank" rel="noreferrer">Open pull request</a>` : ''}
       <span class="sub">${esc(approvalStatus)}${event.status === 'confirmed' ? '' : ' · Local candidate; remote delivery is not confirmed'}</span>
     </div>
+    </details>
   </article>`;
 }
 
@@ -5374,6 +5532,12 @@ function renderDeliveryReviews(data) {
   const section = document.getElementById('deliveryReviews');
   const body = document.getElementById('deliveryReviewBody');
   if (!section || !body) return;
+  const lensStates = new Map([...(body.querySelectorAll ? body.querySelectorAll('.lens-studio') : [])].map(root => [root.dataset.lensReceipt, {
+    view: root.querySelector('[data-lens-view][aria-pressed="true"]')?.dataset.lensView || 'overview',
+    search: root.querySelector('input[type="search"]')?.value || '',
+    focused: root.querySelector('input[type="search"]') === document.activeElement,
+    open: [...root.querySelectorAll('.lens-file[open]')].map(file => file.dataset.fileIndex),
+  }]));
   const oldProject = document.getElementById('deliveryReviewProject');
   const oldObjective = document.getElementById('deliveryReviewObjective');
   const projectValue = oldProject ? oldProject.value : '';
@@ -5383,12 +5547,23 @@ function renderDeliveryReviews(data) {
   const selectionEnd = restoreObjectiveFocus ? oldObjective.selectionEnd : null;
   section.hidden = false;
   deliveryReviewsCache = (data && data.reviews) || [];
+  renderFinishInbox(deliveryReviewsCache);
   deliveryReviewPrivacy = (data && data.privacy) || deliveryReviewPrivacy;
   deliveryReviewCoverage = (data && data.automatic_coverage) || deliveryReviewCoverage;
   const list = deliveryReviewsCache.length
     ? `<div class="delivery-review-list">${deliveryReviewsCache.map(deliveryReviewCard).join('')}</div>`
     : '<div class="empty">No delivery evidence recorded yet.</div>';
   body.innerHTML = `${deliveryReviewLauncher()}${list}<p class="delivery-review-privacy">${esc(deliveryReviewPrivacy || 'Objective text is not retained in AIWatcher state.')}</p>${deliveryReviewCoverage ? `<p class="delivery-review-privacy">${esc(deliveryReviewCoverage)}</p>` : ''}`;
+  for (const root of (body.querySelectorAll ? body.querySelectorAll('.lens-studio') : [])) {
+    const saved = lensStates.get(root.dataset.lensReceipt);
+    if (!saved) continue;
+    switchLensView(root.querySelector('[data-lens-view]'), saved.view);
+    const search = root.querySelector('input[type="search"]');
+    search.value = saved.search;
+    filterLensFiles(search);
+    root.querySelectorAll('.lens-file').forEach(file => { file.open = saved.open.includes(file.dataset.fileIndex); });
+    if (saved.focused && saved.view === 'files') search.focus({preventScroll:true});
+  }
   const project = document.getElementById('deliveryReviewProject');
   const objective = document.getElementById('deliveryReviewObjective');
   if (project && [...project.options].some(option => option.value === projectValue)) project.value = projectValue;
@@ -5499,15 +5674,26 @@ async function loadDeliveryReviews() {
   }
   deliveryReviewsLoading = true;
   try {
-    const response = await fetch('/api/delivery-reviews?limit=20');
-    if (!response.ok) throw new Error('load failed');
-    const data = await response.json();
+    const selectedReceipt = new URLSearchParams(location.search).get('delivery');
+    const reviewUrl = selectedReceipt
+      ? `/api/delivery-reviews?receipt_id=${encodeURIComponent(selectedReceipt)}`
+      : '/api/delivery-reviews?limit=5&compact=1';
+    const data = await fetchDashboardJson(reviewUrl);
     if (deliveryReviewTransient) {
       const rows = data.reviews || [];
       const includesTransient = rows.some(row =>
         row.receipt_id === deliveryReviewTransient.receipt_id);
       data.reviews = includesTransient
-        ? rows.map(row => row.receipt_id === deliveryReviewTransient.receipt_id ? deliveryReviewTransient : row)
+        ? rows.map(row => {
+          const prior = deliveryReviewTransient;
+          if (row.receipt_id !== prior.receipt_id || !row.current_state_matches) return row;
+          // Keep an in-memory author objective only while its underlying review
+          // is unchanged. Always use freshly computed Finish Check and Lens.
+          const sameEvidence = ['snapshot', 'verifications', 'contributions'].every(
+            key => JSON.stringify(row[key]) === JSON.stringify(prior[key]));
+          return sameEvidence ? {...prior, finish_check: row.finish_check,
+            change_lens: row.change_lens, current_state_matches: row.current_state_matches} : row;
+        })
         : [deliveryReviewTransient, ...rows];
     }
     renderDeliveryReviews(data);
@@ -5516,6 +5702,8 @@ async function loadDeliveryReviews() {
     if (requested) focusDeliveryReview(requested);
   } catch (error) {
     renderDeliveryReviewTile(null);
+    const inbox = document.getElementById('finishInbox');
+    if (inbox) inbox.innerHTML = '<p class="empty">Finish Check could not refresh. Evidence is unavailable.</p><button class="btn-quiet" onclick="loadDeliveryReviews()">Retry</button>';
     const section = document.getElementById('deliveryReviews');
     const body = document.getElementById('deliveryReviewBody');
     if (section) section.hidden = false;
@@ -6383,6 +6571,8 @@ function showView(view, updateUrl = true) {
   // to borrow this one -- it was a separate page duplicating what Settings
   // already showed, and it is gone.
   const activeView = view;
+  const moreTools = document.querySelector('.finish-tools');
+  if (moreTools && !['today', 'receipts', 'setup', 'first-run'].includes(view)) moreTools.open = true;
   document.querySelectorAll('.nav-tab').forEach(node => {
     node.classList.toggle('active', node.dataset.view === activeView);
   });
@@ -7362,7 +7552,6 @@ async function loadOnce(resetDetail, forceRefresh) {
   renderPresenceTile(data.presence);
   renderWasteTile(data.optimize);
   renderControlStrip(data);
-  loadDeliveryReviews();
   // Routed from the payload rather than a stored client flag: the server
   // already knows whether anything is gated and whether the screen was
   // dismissed, and a second source of truth here would drift from it. Only on
@@ -7575,6 +7764,8 @@ async function loadOnce(resetDetail, forceRefresh) {
 }
 
 async function load(resetDetail = true, forceRefresh = false) {
+  // Home reviews must load even when the unrelated activity summary fails.
+  loadDeliveryReviews();
   const refreshButton = document.getElementById('refreshButton');
   if (refreshButton) {
     refreshButton.disabled = true;

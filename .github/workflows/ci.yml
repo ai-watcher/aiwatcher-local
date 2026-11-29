@@ -8,6 +8,7 @@ on:
 jobs:
   adapters:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +29,7 @@ jobs:
           node --test tests/test-product-honesty.cjs
           node --test tests/test-actionable-review.cjs
           node --test tests/test-delivery-review.cjs
+          node --test tests/test-change-lens.cjs
           node --test tests/test-mobile-layout.cjs
       - name: Validate VS Code adapter
         run: node --check vscode-extension/extension.js
@@ -40,6 +42,8 @@ jobs:
           node --test tests/test-details-state.cjs
 
   test:
+    # A stuck process must fail visibly instead of occupying a runner for hours.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -88,6 +92,7 @@ jobs:
 
   package-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -107,6 +112,7 @@ jobs:
 
   package-acceptance:
     needs: package-build
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:

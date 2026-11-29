@@ -800,6 +800,7 @@ class NativeOverlayConfigTests(unittest.TestCase):
         self.assertIn('NSButton(title: "Decline"', mac)
         self.assertIn('NSButton(title: "Retry"', mac)
         self.assertIn('NSButton(title: "More details"', mac)
+        self.assertIn('checkpointGoal.placeholderString = cached ? "Refreshing goal draft..." : "Enter the intended goal"', mac)
         self.assertIn('/api/companion-delivery-decision', mac)
         self.assertIn('/api/delivery-reviews?limit=1&receipt_id=', mac)
         self.assertIn('request.timeoutInterval = 3', mac)

@@ -42,6 +42,102 @@ class DeliveryReviewApiTests(unittest.TestCase):
         git(self.repo, "add", "feature.txt")
         git(self.repo, "commit", "-m", "feature")
 
+    def test_finish_check_refreshes_new_verification_and_changed_checkout(self) -> None:
+        from aiwatcher_cli.outcome_evidence import verification_git_fingerprint
+        review = ui.build_explicit_delivery_review({"project_path": str(self.repo)})
+        receipt_id = review["receipt_id"]
+        self.assertEqual(review["finish_check"]["status"], "missing")
+        self.assertEqual(review["change_lens"]["mermaid"], "")
+        self.assertEqual(review["change_lens"]["files"][0]["path"], "feature.txt")
+        before = verification_git_fingerprint(str(self.repo))
+        identity = resolve_git_identity(str(self.repo))
+        local_state.record_verification_receipt(
+            runner="python -m unittest", checkout_path=identity.checkout_path,
+            repository_id=identity.repository_id, repository_lineage_id=identity.repository_lineage_id,
+            started_checkout_id=before["checkout_id"], started_head=before["head"],
+            started_dirty_fingerprint=before["dirty_fingerprint"], checkout_id=before["checkout_id"],
+            head=before["head"], dirty_fingerprint=before["dirty_fingerprint"],
+            started_at="2026-11-24T10:00:00+00:00", finished_at="2026-11-24T10:01:00+00:00",
+            exit_code=0, state_binding="git_state", verification_scope="project_default", source_id="new-check",
+        )
+        refreshed = ui.build_delivery_reviews(receipt_id=receipt_id)["reviews"][0]
+        self.assertEqual(refreshed["finish_check"]["status"], "recorded")
+        (self.repo / "feature.txt").write_text("changed again\n")
+        changed = ui.build_delivery_reviews(receipt_id=receipt_id)["reviews"][0]
+        self.assertEqual(changed["finish_check"]["status"], "changed")
+        self.assertNotEqual(refreshed["finish_check"]["key"], changed["finish_check"]["key"])
+
+    def test_checkpoint_refresh_rejects_old_hash_and_invalidates_confirmation(self) -> None:
+        from aiwatcher_cli.outcome_evidence import verification_git_fingerprint
+        receipt = build_work_receipt(
+            str(self.repo), event_kind="push", event_status="confirmed",
+            event_source="test", event_source_id="refresh-checkpoint", sessions=[],
+        )
+        before = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        identity = resolve_git_identity(str(self.repo))
+        state = verification_git_fingerprint(str(self.repo))
+
+        def record_check(exit_code, suffix):
+            local_state.record_verification_receipt(
+                runner="pytest", checkout_path=identity.checkout_path,
+                repository_id=identity.repository_id, repository_lineage_id=identity.repository_lineage_id,
+                started_checkout_id=state["checkout_id"], started_head=state["head"],
+                started_dirty_fingerprint=state["dirty_fingerprint"], checkout_id=state["checkout_id"],
+                head=state["head"], dirty_fingerprint=state["dirty_fingerprint"],
+                started_at="2026-11-24T10:00:00Z", finished_at=f"2026-11-24T10:0{suffix}:00Z",
+                exit_code=exit_code, state_binding="git_state", verification_scope="project_default",
+                source_id=f"checkpoint-{suffix}",
+            )
+
+        record_check(0, 1)
+        stale = ui.decide_companion_delivery_review({
+            "receipt_id": receipt.receipt_id, "decision": "confirmed",
+            "objective": "Deliver this change", "evidence_hash": before["evidence_hash"],
+        })
+        self.assertEqual(stale["http_status"], 409)
+        pending = ui._latest_ready_delivery_receipt()
+        self.assertEqual(pending["receipt_id"], receipt.receipt_id)
+        self.assertEqual(pending["finish_check"]["status"], "recorded")
+        fresh = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        result = ui.decide_companion_delivery_review({
+            "receipt_id": receipt.receipt_id, "decision": "confirmed",
+            "objective": "Deliver this change", "evidence_hash": fresh["evidence_hash"],
+        })
+        self.assertTrue(result["ok"])
+        confirmed = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        self.assertEqual(confirmed["change_lens"]["checkpoint_label"], "Checkpoint confirmed")
+        record_check(1, 2)
+        changed = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        self.assertFalse(changed["approval_valid"])
+        self.assertEqual(changed["change_lens"]["checkpoint_label"], "Checkpoint confirmation stale")
+        self.assertEqual(changed["finish_check"]["status"], "failed")
+
+    def test_checkpoint_cannot_accept_checks_arriving_during_confirmation(self) -> None:
+        receipt = build_work_receipt(
+            str(self.repo), event_kind="push", event_status="confirmed",
+            event_source="test", event_source_id="racing-checkpoint", sessions=[],
+        )
+        before = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        original = ui._refresh_delivery_verifications
+        calls = 0
+
+        def refresh(payload, event):
+            nonlocal calls
+            original(payload, event)
+            calls += 1
+            if calls == 2:
+                payload["verifications"] = [{"runner": "pytest", "status": "failed", "exact_state": True}]
+
+        with patch.object(ui, "_refresh_delivery_verifications", side_effect=refresh):
+            result = ui.decide_companion_delivery_review({
+                "receipt_id": receipt.receipt_id, "decision": "confirmed",
+                "objective": "Deliver this change", "evidence_hash": before["evidence_hash"],
+            })
+        self.assertEqual(result["http_status"], 409)
+        stored = local_state.recent_work_receipts()[0]
+        self.assertFalse(stored.get("review_decision"))
+        self.assertFalse(stored.get("approval"))
+
     def test_candidate_preview_is_visible_but_never_ready(self) -> None:
         body = ui.build_explicit_delivery_review({
             "project_path": str(self.repo),
@@ -55,6 +151,26 @@ class DeliveryReviewApiTests(unittest.TestCase):
         self.assertEqual(listing["ready_count"], 0)
         self.assertEqual(listing["reviews"][0]["objective"]["text"], None)
         self.assertIn("feature.txt", listing["reviews"][0]["snapshot"]["changed_files"])
+
+    def test_compact_home_review_does_not_scan_session_transcripts(self) -> None:
+        ui.build_explicit_delivery_review({"project_path": str(self.repo)})
+        with patch.object(ui, "_find_session_row", side_effect=AssertionError("No history scan on Home")), patch.object(
+            ui, "segment_session_by_prompt", side_effect=AssertionError("No transcript scan on Home"),
+        ):
+            listing = ui.build_delivery_reviews(limit=5, compact=True)
+        self.assertEqual(len(listing["reviews"]), 1)
+        self.assertEqual(listing["reviews"][0]["change_lens"]["title"], "Change Lens")
+
+    def test_missing_checkout_stays_in_history_without_companion_takeover(self) -> None:
+        receipt = build_work_receipt(
+            str(self.repo), event_kind="push", event_status="confirmed",
+            event_source="test", event_source_id="removed-checkout", sessions=[],
+        )
+        self.repo.rename(self.root / "moved-repo")
+        self.assertIsNone(ui._latest_ready_delivery_receipt())
+        row = ui.build_delivery_reviews(receipt_id=receipt.receipt_id)["reviews"][0]
+        self.assertFalse(row["change_lens"]["available"])
+        self.assertFalse(row["ready"])
 
     def test_one_receipt_can_be_loaded_without_hydrating_the_full_history(self) -> None:
         first = build_work_receipt(

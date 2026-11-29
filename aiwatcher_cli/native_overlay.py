@@ -1678,6 +1678,7 @@ final class PresenceDelegate: NSObject, NSApplicationDelegate {
             ? "No unresolved evidence gaps were recorded."
             : checkpointLines(attention)
         checkpointGoal.stringValue = objective["text"] as? String ?? ""
+        checkpointGoal.placeholderString = cached ? "Refreshing goal draft..." : "Enter the intended goal"
         let objectiveProvenance = objective["provenance"] as? String ?? "unavailable"
         checkpointEvidenceHash = cached ? "" : (review["evidence_hash"] as? String ?? "")
         checkpointConfirmButton.isEnabled = !checkpointEvidenceHash.isEmpty
@@ -1698,6 +1699,7 @@ final class PresenceDelegate: NSObject, NSApplicationDelegate {
     }
 
     func showCheckpointLoadFailure(_ reason: String) {
+        checkpointGoal.placeholderString = "Goal unavailable — retry or enter it after refresh"
         checkpointEvidenceHash = ""
         checkpointConfirmButton.isEnabled = false
         checkpointDeclineButton.isEnabled = false

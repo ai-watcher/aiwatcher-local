@@ -112,6 +112,14 @@ that ownership instead of leaving duplicate background processes.
 
 ## First Look
 
+On unreleased source builds, **Change Lens** makes Home a review inbox.
+Open a current checkout review to inspect changed Python definitions, parsed
+import links, file outlines, and **Finish Check** verification gaps. Working
+edits are included in explicit local reviews. A portable PR brief includes
+Mermaid only when supported code links exist. Nothing is posted or
+executed automatically. See [Change Lens](docs/CHANGE_LENS.md) for coverage,
+privacy, and the difference between observed evidence and inferred behavior.
+
 The Home view shows active AI work, context pressure, update status, and the
 small Companion control. Plan helps narrow risky prompts before an agent spends
 context:
@@ -219,6 +227,7 @@ Use the update command that matches how AIWatcher was installed:
 | `pip` virtual environment | Activate it, then run `python -m pip install --upgrade aiwatcher-local` |
 | `uv tool` | `uv tool upgrade aiwatcher-local` |
 | `pipx` directly from GitHub | `pipx reinstall aiwatcher-local` |
+| `pipx` editable checkout | Update that checkout, then restart; see below |
 | Source clone on clean `main` | `aiwatcher update --apply` |
 
 After any update, restart both local processes:
@@ -238,6 +247,26 @@ workspace separately from the package location and update channel.
 
 To repair a broken pipx environment, use `pipx reinstall aiwatcher-local`. To
 remove it, use `pipx uninstall aiwatcher-local`.
+
+### Test a PR from an editable checkout
+
+From the local checkout of the intended PR branch, install it once:
+
+```console
+pipx install --force --editable .
+pipx runpip aiwatcher-local show aiwatcher-local
+aiwatcher restart --ui-host 127.0.0.1 --open-ui
+```
+
+Check that **Editable project location** names your intended checkout. Later
+edits in that checkout need a restart, not a PyPI upgrade. Keep the checkout
+available while using this installation. Reinstall if package dependencies or
+packaging configuration change. This replaces the installed code with unreleased
+PR code; it does not reset local evidence or install AI-tool hooks.
+
+To use a specific dashboard port, add `--ui-port 8766` to the restart command.
+The command prints the actual URL if that port is busy. Restart starts both
+Console and Companion; refresh any browser tab that still shows the old UI.
 
 ## Connect Your AI Tools
 
@@ -437,8 +466,7 @@ pipx install --force 'git+https://github.com/ai-watcher/aiwatcher-local.git@main
 pipx runpip aiwatcher-local freeze
 aiwatcher setup
 aiwatcher doctor
-aiwatcher companion stop
-aiwatcher ui --restart --open
+aiwatcher restart --ui-host 127.0.0.1 --open-ui
 ```
 
 The `freeze` output includes the exact Git commit installed by pipx, which is

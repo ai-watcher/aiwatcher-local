@@ -1090,6 +1090,35 @@ class DashboardServeTests(unittest.TestCase):
 
         record_skip.assert_called_once()
 
+    def test_finish_check_skip_requires_current_evidence_and_does_not_mark_viewed(self) -> None:
+        for key, expected in (("old", 409), ("fresh", 200)):
+            with self.subTest(key=key):
+                server, thread, base = self._serve_one()
+                http_request = request.Request(
+                    f"{base}/api/companion-skip",
+                    data=json.dumps({"state": "finish_check", "receipt_id": "r1", "key": key}).encode(),
+                    headers={"Content-Type": "application/json", "Origin": base}, method="POST",
+                )
+                with patch.object(ui, "build_delivery_reviews", return_value={"reviews": [
+                    {"receipt_id": "r1", "finish_check": {"key": "fresh"}},
+                ]}), patch.object(ui, "record_companion_skip") as skip, patch.object(ui, "mark_work_receipt_viewed") as viewed:
+                    try:
+                        try:
+                            with request.urlopen(http_request, timeout=5) as response:
+                                status = response.status
+                        except error.HTTPError as response:
+                            status = response.code
+                            response.close()
+                        self.assertEqual(status, expected)
+                    finally:
+                        thread.join(timeout=5)
+                        server.server_close()
+                    viewed.assert_not_called()
+                    if expected == 200:
+                        skip.assert_called_once_with(key="fresh", reason="Finish Check dismissed", minutes=1440)
+                    else:
+                        skip.assert_not_called()
+
     def test_companion_finished_group_skip_records_each_session(self) -> None:
         server, thread, base = self._serve_one()
         payload = json.dumps({
