@@ -718,6 +718,7 @@ def record_hook_event(
     score: int | None = None,
     error: str | None = None,
     session_id: str | None = None,
+    surface: str | None = None,
 ) -> None:
     with _locked_state():
         data = _load()
@@ -731,6 +732,7 @@ def record_hook_event(
             "score": score,
             "error": error,
             "session_id": session_id,
+            "surface": surface,
         })
         data["hook_events"] = data["hook_events"][-50:]
         _save(data)

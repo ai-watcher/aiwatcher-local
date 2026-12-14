@@ -174,6 +174,7 @@ from .scanner import (
     discover_tools,
     display_model_name,
     model_usage_totals,
+    read_codex_session_header,
     scan_all,
     scan_all_events,
     surface_coverage,
@@ -7890,6 +7891,7 @@ def _record_hook_event(
     result: dict[str, object] | None = None,
     error: str | None = None,
     session_id: str | None = None,
+    surface: str | None = None,
 ) -> None:
     try:
         record_hook_event(
@@ -7901,6 +7903,7 @@ def _record_hook_event(
             score=int(result.get("score", 0)) if result else None,
             error=error,
             session_id=session_id,
+            surface=surface,
         )
     except OSError:
         pass
@@ -8106,11 +8109,72 @@ def _prompt_gate_requested(args: argparse.Namespace) -> bool:
     )
 
 
+def _codex_prompt_hook_surface(session: dict[str, str | None]) -> str | None:
+    session_id, transcript_path = session["session_id"], session["transcript_path"]
+    if not session_id or not transcript_path:
+        return None
+    header = read_codex_session_header(Path(transcript_path).expanduser(), session_id)
+    if header is None or isinstance(header.get("source"), dict):
+        return None
+    # Codex Desktop and third-party app-server clients can both report "vscode"
+    # as their source. A CLI launched from Desktop can inherit its originator,
+    # so an explicit CLI source takes precedence.
+    if header.get("source") in ("cli", "exec"):
+        return "cli"
+    originator = str(header.get("originator") or "").casefold()
+    if originator == "codex desktop":
+        return "desktop"
+    if originator in {"codex-cli", "codex_cli_rs", "codex-tui", "codex_exec"}:
+        return "cli"
+    return None
+
+
+def _is_kiro_memory_job(prompt: str, cwd: str, *, tool: str) -> bool:
+    """Recognize the dedicated Kiro Crew memory runtime and its JSON-only task."""
+    if tool != "codex" or os.environ.get("KIROCREW_RUNTIME_AGENT") != "kirocrew-lite":
+        return False
+    if not os.environ.get("KIROCREW_SPAWN_INSTANCE") or not os.environ.get("KIROCREW_SPAWN_HOME"):
+        return False
+    try:
+        actual_cwd = Path.cwd()
+        if actual_cwd.name != "_consolidate" or not actual_cwd.samefile(cwd):
+            return False
+    except (OSError, ValueError):
+        return False
+    instructions, delimiter, _ = prompt.partition("\n## Conversation to Process\n")
+    return bool(
+        delimiter
+        and instructions.startswith(
+            "You are a memory consolidation agent. Process this conversation "
+            "and return a JSON object with these keys:\n"
+        )
+        and '\n1. "history_entry":' in instructions
+        and '\n2. "semantic":' in instructions
+        and '\n3. "episodic":' in instructions
+        and prompt.rstrip().endswith("Respond with ONLY valid JSON, no markdown fences.")
+    )
+
+
 def _command_prompt_hook(args: argparse.Namespace, *, tool: str) -> int:
     payload, prompt = _hook_payload_and_prompt(args)
     _log_hook_payload_keys(payload)
     cwd = str(payload.get("cwd") or payload.get("workspace") or os.getcwd())
-    session_id = _extract_session_meta(payload)["session_id"]
+    session = _extract_session_meta(payload)
+    session_id = session["session_id"]
+    surface = _codex_prompt_hook_surface(session) if tool == "codex" else None
+    # The inherited runtime metadata is independent of the text being scored.
+    # A pasted copy of this template still follows normal prompt policy.
+    if surface is None and session_id and _is_kiro_memory_job(prompt, cwd, tool=tool):
+        _record_hook_event(
+            tool=tool,
+            cwd=cwd,
+            event="background_memory",
+            prompt_found=True,
+            result=_low_risk_hook_result(tool, "Recognized Kiro Crew memory consolidation."),
+            session_id=session_id,
+        )
+        print("{}")
+        return 0
     source = _classify_hook_prompt_source(prompt)
     if source["skip_scoring"]:
         result = _low_risk_hook_result(tool, str(source["finding"]), str(source["suggestion"]))
@@ -8121,6 +8185,7 @@ def _command_prompt_hook(args: argparse.Namespace, *, tool: str) -> int:
             prompt_found=bool(prompt),
             result=result,
             session_id=session_id,
+            surface=surface,
         )
         print("{}")
         return 0
@@ -8132,6 +8197,7 @@ def _command_prompt_hook(args: argparse.Namespace, *, tool: str) -> int:
         prompt_found=bool(prompt),
         result=result,
         session_id=session_id,
+        surface=surface,
     )
     if result["risk"] == "low":
         print("{}")
@@ -8154,6 +8220,7 @@ def _command_prompt_hook(args: argparse.Namespace, *, tool: str) -> int:
                 result=result,
                 error=str(exc),
                 session_id=session_id,
+                surface=surface,
             )
         if gate:
             decision = gate.get("decision")
@@ -9494,6 +9561,8 @@ def _parse_hook_status_time(value: object) -> datetime | None:
 
 
 def _hook_event_action(event: dict[str, object], interventions: list[dict[str, object]]) -> str:
+    if event.get("event") == "background_memory":
+        return "allowed quietly (background memory)"
     if not event.get("prompt_found"):
         return "allowed uninspected"
     if event.get("event") == "gate_failed":
@@ -9506,10 +9575,16 @@ def _hook_event_action(event: dict[str, object], interventions: list[dict[str, o
     return "hook fired; no matching decision recorded"
 
 
-def _latest_hook_event_at(events: list[dict[str, object]], tool: str) -> datetime | None:
+def _latest_hook_event_at(
+    events: list[dict[str, object]], tool: str, *, surface: str | None = None,
+) -> datetime | None:
     latest: datetime | None = None
     for event in events:
         if str(event.get("tool") or "") != tool:
+            continue
+        if surface is not None and (
+            event.get("surface") != surface or event.get("event") != "received" or not event.get("prompt_found")
+        ):
             continue
         parsed = _parse_hook_status_time(event.get("created_at"))
         if parsed and (latest is None or parsed > latest):
@@ -9539,7 +9614,7 @@ def _hook_status_diagnostics(events: list[dict[str, object]]) -> list[str]:
     labels = {"claude": "Claude", "codex": "Codex", "cursor": "Cursor"}
     surface_notes = {
         "claude": "Claude Code CLI and Claude Desktop Code tab can invoke it; Claude Desktop general chat does not.",
-        "codex": "Some Codex Desktop conversation builds show hook config but do not invoke UserPromptSubmit.",
+        "codex": "Check the Desktop and CLI rows separately below.",
         "cursor": "Cursor coverage depends on that build invoking its prompt hook.",
     }
     stale_after = timedelta(minutes=10)
@@ -9569,7 +9644,8 @@ def _hook_status_diagnostics(events: list[dict[str, object]]) -> list[str]:
 def _hook_surface_verification_rows(events: list[dict[str, object]]) -> list[tuple[str, str, str]]:
     installed = _configured_hook_tools()
     latest_claude = _latest_hook_event_at(events, "claude")
-    latest_codex = _latest_hook_event_at(events, "codex")
+    latest_codex_cli = _latest_hook_event_at(events, "codex", surface="cli")
+    latest_codex_desktop = _latest_hook_event_at(events, "codex", surface="desktop")
     latest_cursor = _latest_hook_event_at(events, "cursor")
 
     def age_label(value: datetime | None) -> str:
@@ -9584,12 +9660,12 @@ def _hook_surface_verification_rows(events: list[dict[str, object]]) -> list[tup
         return f"last invoked {minutes // 60}h {minutes % 60}m ago"
 
     claude_status = age_label(latest_claude) if installed.get("claude") else "hook not installed"
-    codex_status = age_label(latest_codex) if installed.get("codex") else "hook not installed"
+    codex_status = age_label(latest_codex_cli) if installed.get("codex") else "hook not installed"
     cursor_status = age_label(latest_cursor) if installed.get("cursor") else "hook not installed"
     if not installed.get("codex"):
         codex_desktop_status = "hook not installed"
-    elif latest_codex:
-        codex_desktop_status = codex_status
+    elif latest_codex_desktop:
+        codex_desktop_status = age_label(latest_codex_desktop)
     else:
         codex_desktop_status = "configured, not recently invoked"
     return [
@@ -9611,7 +9687,7 @@ def _hook_surface_verification_rows(events: list[dict[str, object]]) -> list[tup
         (
             "Codex Desktop",
             codex_desktop_status,
-            "Some Desktop builds show hook config but do not invoke UserPromptSubmit; verify every build/session.",
+            "Review trust in Settings > Hooks, then submit a prompt in Desktop to verify.",
         ),
         (
             "Codex CLI/TUI",
@@ -9654,7 +9730,7 @@ def _command_surface_posture_rows() -> list[tuple[str, str, str]]:
 def command_hook_status(_args: argparse.Namespace) -> int:
     state_error: OSError | None = None
     try:
-        events = recent_hook_events(limit=8)
+        events = recent_hook_events(limit=50)
     except OSError as exc:
         events = []
         state_error = exc
@@ -9670,7 +9746,7 @@ def command_hook_status(_args: argparse.Namespace) -> int:
         print("No recent hook events recorded.")
         print("Submit a test prompt after installing a Claude, Codex, or Cursor hook, then check again.")
     else:
-        for event in events:
+        for event in events[:8]:
             stamp = str(event.get("created_at", "unknown"))
             tool = str(event.get("tool", "unknown"))
             name = str(event.get("event", "unknown"))
@@ -9678,6 +9754,8 @@ def command_hook_status(_args: argparse.Namespace) -> int:
             risk = event.get("risk") or "unknown"
             score = event.get("score")
             line = f"- {stamp} | {tool} | {name} | {prompt_label} | risk {risk}"
+            if event.get("surface") in {"cli", "desktop"}:
+                line += f" | surface {event['surface']}"
             if score is not None:
                 line += f" | score {score}"
             line += f" | action {_hook_event_action(event, interventions)}"

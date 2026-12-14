@@ -263,7 +263,7 @@ prompt:
 | Claude Code CLI | End the active session, start Claude Code again, and send a test prompt |
 | Claude Desktop Code tab | Quit Claude Desktop completely, reopen it, and test in the Code tab |
 | Codex CLI/TUI | Start a new session, run `/hooks` to review and trust the hook, then test |
-| Codex Desktop | Quit and reopen the app, then test; hook invocation depends on the current app build |
+| Codex Desktop | Quit and reopen the app, review the hook in Settings > Hooks, then test in Desktop |
 | Cursor | Reload the Cursor window, then send a test prompt |
 
 Verify what actually ran:
@@ -271,6 +271,11 @@ Verify what actually ran:
 ```console
 aiwatcher hook-status
 ```
+
+Codex Desktop and Codex CLI/TUI have separate verification rows. A hook event
+without matching session metadata confirms an invocation with an unknown surface.
+The dedicated Kiro Crew Codex memory-consolidation job passes quietly when
+its runtime and task match. Ordinary prompts still follow the prompt gate policy.
 
 Claude Desktop general chat and other surfaces without a verified prompt hook
 are not silently protected. Use the Console or Companion **Plan** flow, or run:

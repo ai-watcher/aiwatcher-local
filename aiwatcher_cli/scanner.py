@@ -1864,7 +1864,13 @@ def surface_coverage(sessions: Iterable[LocalSession] | None = None) -> list[Sur
         hook_events = []
     hooked_tools = {str(e.get("tool", "")) for e in hook_events if isinstance(e, dict)}
     claude_hook_seen = "claude" in hooked_tools
-    codex_hook_seen = "codex" in hooked_tools
+    codex_hook_surfaces = {
+        event.get("surface") for event in hook_events
+        if isinstance(event, dict) and event.get("tool") == "codex"
+        and event.get("event") == "received" and event.get("prompt_found")
+        and event.get("surface") in ("cli", "desktop")
+    }
+    codex_desktop_hook_seen = "desktop" in codex_hook_surfaces
     cli_code = hook_liveness(
         rows, hook_events, session_tool="claude-code", hook_tool="claude", surface="cli",
     )
@@ -1984,8 +1990,16 @@ def surface_coverage(sessions: Iterable[LocalSession] | None = None) -> list[Sur
         SurfaceCoverage(
             surface_id="codex-cli",
             label="Codex CLI/TUI",
-            status="automatic" if detected.get("codex-cli") else "not_detected",
-            status_label="Hook-capable + partial history" if detected.get("codex-cli") else "Not detected",
+            status=(
+                "automatic" if "cli" in codex_hook_surfaces
+                else "limited" if detected.get("codex-cli")
+                else "not_detected"
+            ),
+            status_label=(
+                "CLI hook observed" if "cli" in codex_hook_surfaces
+                else "Hook-capable; invocation unverified" if detected.get("codex-cli")
+                else "Not detected"
+            ),
             detected=bool(detected.get("codex-cli")),
             automatic_gate="UserPromptSubmit when the host invokes and trusts the hook",
             history="SQLite/JSONL history; subscription cost is observed usage, not invoice spend",
@@ -2006,32 +2020,23 @@ def surface_coverage(sessions: Iterable[LocalSession] | None = None) -> list[Sur
             surface_id="codex-desktop",
             label="Codex Desktop",
             status=(
-                "limited" if (codex_desktop_sessions and detected.get("codex-cli") and codex_hook_seen)
+                "automatic" if codex_desktop_hook_seen
                 else "unverified" if codex_desktop_sessions
                 else "companion"
             ),
             status_label=(
-                "History seen; hook unverified" if (codex_desktop_sessions and detected.get("codex-cli") and codex_hook_seen)
+                "Desktop hook observed" if codex_desktop_hook_seen
                 else "Unverified automatic gate" if codex_desktop_sessions
                 else "Companion only"
             ),
-            detected=bool(codex_desktop_sessions),
+            detected=bool(codex_desktop_sessions or codex_desktop_hook_seen),
             automatic_gate=(
-                "Do not assume Desktop conversation prompts invoke hooks; verify this exact surface"
-                if (codex_desktop_sessions and codex_hook_seen)
-                else "Do not assume Desktop conversation prompts invoke hooks"
+                "UserPromptSubmit observed in Codex Desktop" if codex_desktop_hook_seen
+                else "Verify UserPromptSubmit in the Desktop session"
             ),
             history="Visible only when Codex writes readable local sessions",
-            action=(
-                "Verify with `aiwatcher hook-status` after a Desktop prompt."
-                if (codex_desktop_sessions and codex_hook_seen)
-                else "Use Prompt Companion unless `hook-status` proves the hook fired."
-            ),
-            detail=(
-                "Codex hook events were observed somewhere on this machine; Desktop interception still needs same-surface proof."
-                if (codex_desktop_sessions and codex_hook_seen)
-                else "This surface needs real-device verification before stronger claims."
-            ),
+            action="Review Settings > Hooks and verify with `aiwatcher hook-status` after a Desktop prompt.",
+            detail="Only Desktop-attributed events verify this surface.",
             session_count=codex_desktop_sessions,
             command_protection="warn_observe" if codex_desktop_sessions else "manual",
             command_protection_label=(
@@ -3288,25 +3293,30 @@ def _iso_or_none(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def _codex_role_metadata(path: Path, session_id: str) -> tuple[str | None, str | None, str | None]:
-    """Read only a bounded metadata header, including for tail-window scans.
-
-    Guardian is an explicitly recorded host approval reviewer. Ordinary review,
-    explorer and worker subagents remain developer work. Titles/models/prompts
-    never establish this role or parent relationship.
-    """
+def read_codex_session_header(path: Path, session_id: str) -> dict[str, Any] | None:
+    """Read the bounded opening metadata record for this exact Codex session."""
     try:
+        if not path.is_file():
+            return None
         with path.open("rb") as handle:
             raw = handle.readline(64 * 1024 + 1)
         if len(raw) > 64 * 1024:
-            return None, None, None
+            return None
         row = json.loads(raw)
-    except (OSError, ValueError, UnicodeError):
-        return None, None, None
+    except (OSError, ValueError, RecursionError):
+        return None
     if not isinstance(row, dict) or row.get("type") != "session_meta":
-        return None, None, None
+        return None
     payload = row.get("payload")
     if not isinstance(payload, dict) or str(payload.get("id") or payload.get("session_id") or "") != session_id:
+        return None
+    return payload
+
+
+def _codex_role_metadata(path: Path, session_id: str) -> tuple[str | None, str | None, str | None]:
+    """Only host metadata can establish a Guardian review role."""
+    payload = read_codex_session_header(path, session_id)
+    if payload is None:
         return None, None, None
     source = payload.get("source")
     subagent = source.get("subagent") if isinstance(source, dict) else None
