@@ -255,10 +255,11 @@ To verify whether a Codex/Claude hook actually ran, use:
 python -m aiwatcher_cli hook-status
 ```
 
-No recent event means the current AI surface did not invoke the hook. A recent
-event means AIWatcher ran; the event shows whether prompt text was found and
-which risk score was computed. This matters because not every Codex or Claude
-surface uses the same hook runtime.
+A recent event shows that AIWatcher ran, whether it found prompt text, and the
+risk score. For Codex, compare the Desktop and CLI/TUI rows after a test prompt.
+Only an event attributed to that surface through matching session metadata
+counts as verification. Older or unattributed events can still confirm the hook
+ran somewhere.
 
 Verified support boundary:
 
@@ -266,8 +267,8 @@ Verified support boundary:
 - General Claude Desktop chat does not expose this hook.
 - Codex CLI/TUI support depends on the host build invoking
   `UserPromptSubmit`.
-- The current Codex Desktop conversation surface tested by the project does
-  not invoke the configured hook.
+- Codex Desktop can invoke the hook where supported and trusted. Review it in
+  Settings > Hooks and verify the specific Desktop session.
 - Cursor can block a risky submission and return a scoped brief for resubmission,
   but cannot replace the editor's prompt text in place.
 
@@ -278,8 +279,8 @@ the host does not provide a pre-submit lifecycle API.
 ## Prompt Companion for Non-Hook Surfaces
 
 Some surfaces do not expose a prompt lifecycle hook. General Claude Desktop
-chat, the current Codex Desktop conversation surface, browser chat, editor
-sidebars, and vendor-specific desktop apps cannot be silently intercepted
+chat, browser chat, editor sidebars, and vendor-specific desktop apps
+cannot be silently intercepted
 unless they provide an extension point.
 
 For those, `aiwatcher ui` includes a **Prompt** tab. It gives the same preflight
